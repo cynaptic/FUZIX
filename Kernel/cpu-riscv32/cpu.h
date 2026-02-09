@@ -105,6 +105,14 @@ typedef union {            /* this structure is endian dependent */
 void copy_blocks(void *, void *, size_t);
 void swap_blocks(void *, void *, size_t);
 
+/* Signal delivery helpers - implemented per-platform */
+void deliver_signals_syscall(void);
+void deliver_signals_interrupt(void);
+
+/* Trap handling */
+void exception(uint32_t mepc, uint32_t mcause, uint32_t mvalue);
+void trap_entry(void);
+
 #define NORETURN __attribute__((__noreturn__))
 
 #define CPUTYPE CPUTYPE_RISCV32

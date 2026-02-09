@@ -32,7 +32,7 @@
 
 #ifdef CONFIG_FLAT
 
-#undef DEBUG
+#define DEBUG
 
 #define MAX_BLOCKS	14	/* Packs to a power of two */
 
@@ -192,12 +192,13 @@ int pagemap_alloc(ptptr p)
 		mem[nproc] = store[nproc];
 		mem[nproc]->last = 0;
 		mb = &mem[nproc]->memblk[0];
-		/* Must be a multiple of 512 */
-		mb->start = kmalloc(8192, 0xFD	/* Dummy owner */);
-		mb->end = mb->start + 8192;
+		/* Must be a multiple of 512. Add 4K for alignment on RISC-V */
+		mb->start = kmalloc(8192 + 4096, 0xFD	/* Dummy owner */);
+		mb->end = mb->start + 8192 + 4096;
 		if (mb->start == 0)
 			panic("alloc");
-		udata.u_codebase = (uaddr_t)mb->start;
+		/* Align to 4K for RISC-V lui-based relocations */
+		udata.u_codebase = ((uaddr_t)mb->start + 0xFFF) & ~0xFFF;
 #ifdef DEBUG
 		kprintf("init at %p\n", mb->start);
 #endif
@@ -401,14 +402,16 @@ int pagemap_realloc(struct exec *a, usize_t unused)
 #else
 	size = a->a_text + a->a_data + a->a_bss + a->stacksize;
 	size = (size + 511) & ~511;
-	mb->start = kmalloc(size, proc);
+	/* Add 4K for alignment - RISC-V lui relocation requires 4K-aligned codebase */
+	mb->start = kmalloc(size + 4096, proc);
 	if (mb->start == NULL) {
 		mem_free(m, 0);
 		return ENOMEM;
 	}
-	mb->end = mb->start + size;
+	mb->end = mb->start + size + 4096;
 	pagemap_free(udata.u_ptab);
-	udata.u_codebase = (uaddr_t)mb->start;
+	/* Align codebase to 4K boundary for RISC-V lui-based relocations */
+	udata.u_codebase = ((uaddr_t)mb->start + 0xFFF) & ~0xFFF;
 	udata.u_database = udata.u_codebase + a->a_text;
 	udata.u_ptab->p_size = (size + 0x03FF) >> 10;
 #ifdef DEBUG

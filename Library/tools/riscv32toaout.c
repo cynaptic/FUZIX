@@ -31,7 +31,10 @@ struct exec_aout {
     uint32_t	a_entry;		/* Address of entry point */
     uint32_t	a_trsize;		/* Size in bytes of text relocation table */
     uint32_t	a_drsize;		/* Size in bytes of data relocation table */
-};
+    /* Extended header fields for FUZIX */
+    uint32_t	stacksize;		/* Stack size */
+    uint32_t	unused[7];		/* Reserved for future use */
+};  /* Total: 64 bytes */
 
 #define MID_RISCV32	0x03F0
 #define NMAGIC		0410
@@ -41,11 +44,15 @@ static uint8_t *b0, *b1;
 
 static uint8_t *load_block(FILE *fp, off_t base, size_t len)
 {
-	uint8_t *m = malloc(len + 0x20);
+	/* Allocate with 0x40 extra: 0x20 for the synthetic stub prefix
+	   (used during relocation scan) plus 0x20 safety padding for
+	   alignment differences between _edata_unaligned and _edata */
+	uint8_t *m = malloc(len + 0x40);
 	if (m == NULL) {
 	    fprintf(stderr, "Out of memory.\n");
 	    exit(1);
         }
+        memset(m, 0, len + 0x40);
         if (fseek(fp, base, SEEK_SET)) {
             fprintf(stderr, "Seek error.\n");
             exit(1);
@@ -55,11 +62,11 @@ static uint8_t *load_block(FILE *fp, off_t base, size_t len)
             fprintf(stderr, "Read error loading binary block.\n");
             exit(1);
         }
-        /* Add the header words. We can't do this in crt0 as the toolchain doesn't
-           seem able to do link orders and custom sections */
-        memset(m, 0, 0x20);
-        /* FIXME : configurable */
-        *(uint32_t *)m = 16384;		/* Stack size */
+        /* First 0x20 bytes are a synthetic stub (zeros). This prefix is
+           used during the relocation scan so that relocation offsets match
+           what the kernel expects (offset 0x20 = first byte of code).
+           The stub is NOT written to the output file; the 64-byte header
+           occupies that space instead. */
         return m;
 }
 
@@ -121,18 +128,24 @@ static unsigned build_header(FILE *m)
         if (strcmp(sym, "_end") == 0)
             bsize = addr;
         if (strcmp(sym, "_start") == 0)
-            hdr.a_entry = addr - 0x1000;
+            /* Entry relative to codebase
+             * Binary starts at 0x1020 (not 0x1000) due to linker script
+             * Kernel reads 64-byte header (includes synthetic stub)
+             * Text loaded from offset 0x40 to codebase+0x20
+             * Entry = (_start - 0x1020) + 0x20 */
+            hdr.a_entry = addr - 0x1020 + 0x20;
     }
     if (tsize == 0 || dsize == 0 || hdr.a_entry == 0) {
         fprintf(stderr, "Missing symbols.\n");
         exit(1);
     }
-    hdr.a_text = tsize - 0x1000;
+    /* Binary starts at 0x1020, not 0x1000 */
+    hdr.a_text = tsize - 0x1020;
     hdr.a_data = dsize - tsize;
     hdr.a_bss = bsize - hdr.a_data;
     hdr.a_syms = 0;
-    /* Size to load */
-    return dusize - 0x1000;
+    /* Size to load - binary starts at 0x1020 */
+    return dusize - 0x1020;
 }
 
 int main(int argc, char *argv[])
@@ -165,20 +178,25 @@ int main(int argc, char *argv[])
         exit(1);
     }
 
+    /* Initialize header to zero (clears unused fields) */
+    memset(&hdr, 0, sizeof(hdr));
+
     /* Manufacture the header */
     size = build_header(m);
     fclose(m);
 
-    printf("Text size %x, Data %x, BSS %x, Run from %x\n",
-        hdr.a_text, hdr.a_data, hdr.a_bss, hdr.a_entry);
+    /* Set stack size (FIXME: make configurable) */
+    hdr.stacksize = 16384;
+
+    printf("Text size %x, Data %x, BSS %x, Run from %x, Header size %u\n",
+        hdr.a_text, hdr.a_data, hdr.a_bss, hdr.a_entry, (unsigned)sizeof(hdr));
 
     /* We assume -N (so no magic padding). Change this into two if we decide
        to do alignment in the file. As we've no MMU and fancy map paging we
-       don't need alignment features. Note that the first 0x20 bytes of the
-       block are cleared as the input binary is 0x20 offset to allow for the
-       stub block. */
-    b0 = load_block(i0, 0, size - 0x20);
-    b1 = load_block(i1, 0, size - 0x20);
+       don't need alignment features. load_block adds a 0x20 byte synthetic
+       stub at the start, then loads the raw binary content. */
+    b0 = load_block(i0, 0, size);
+    b1 = load_block(i1, 0, size);
 
     hdr.a_trsize = hdr.a_drsize = 0;
     hdr.a_syms = 0;
@@ -186,17 +204,20 @@ int main(int argc, char *argv[])
     /* Stubs */
     hdr.a_text += 0x20;
 
-    /* Copy the 0 based binary into the output up to the data end. We will redo the
-       header at the end */
+    /* Write header (64 bytes) then body (code + data, without the
+       synthetic 0x20-byte stub prefix since the 64-byte header already
+       occupies that file space).
+       File layout: header(0x40) + code(a_text-0x20) + data(a_data) + relocs
+       File size = 0x20 + a_text + a_data + a_trsize */
     if (fwrite(&hdr, sizeof(hdr), 1, o) != 1) {
         fprintf(stderr, "%s: write error on header.\n", argv[3]);
         exit(1);
     }
-    if (fwrite(b0, hdr.a_text + hdr.a_data, 1, o) != 1) {
+    if (fwrite(b0 + 0x20, hdr.a_text + hdr.a_data - 0x20, 1, o) != 1) {
         fprintf(stderr, "%s: write error on body.\n", argv[3]);
         exit(1);
     }
-    /* Now append relocationr records */
+    /* Now append relocation records */
     relocate_binary(o);
     fclose(i0);
     fclose(i1);
@@ -204,6 +225,11 @@ int main(int argc, char *argv[])
     hdr.a_midmag = htonl(NMAGIC | (MID_RISCV32 << 16));
     if (fwrite(&hdr, sizeof(hdr), 1, o) != 1) {
         fprintf(stderr, "%s: write error on final header.\n", argv[3]);
+        exit(1);
+    }
+    /* Rewrite the rebased binary (relocate_binary modified b0 in place) */
+    if (fwrite(b0 + 0x20, hdr.a_text + hdr.a_data - 0x20, 1, o) != 1) {
+        fprintf(stderr, "%s: write error on rebased body.\n", argv[3]);
         exit(1);
     }
 /*    printf("%d bytes of relocations added.\n", hdr.a_trsize + hdr.a_drsize); */

@@ -43,7 +43,7 @@ static int valid_hdr(inoptr ino, struct exec *bf)
 		return 0;
 	if (bf->stacksize < 4096)
 		bf->stacksize = 4096;
-	/* Emtry must be within text */
+	/* Entry must be within text */
 	if (bf->a_entry >= bf->a_text)
 		return 0;
 	/* Wrapped */
@@ -96,6 +96,7 @@ arg_t _execve(void)
 	uint32_t true_brk;
 	uint_fast8_t mflags;
 
+	kputs("_execve: entry\n");
 	if (!(ino = n_open_lock(name, NULLINOPTR)))
 		return (-1);
 
@@ -193,6 +194,11 @@ arg_t _execve(void)
 	 *  can look.
 	 */
 
+	/* readi left u_offset at 0x40 (after the 64-byte header).
+	 * On disk at 0x40: a_text - 0x20 bytes of code (the first 0x20
+	 * of a_text is accounted for by the header overlap / VDSO stub).
+	 * Load code to codebase + 0x20; VDSO will be installed at
+	 * codebase + 0x00 to 0x1F later. */
 	udata.u_base = (uint8_t *)udata.u_codebase + 0x20;
 	udata.u_count = aout.a_text - 0x20;
 	udata.u_sysio = false;
@@ -201,7 +207,7 @@ arg_t _execve(void)
 	if (udata.u_done != aout.a_text - 0x20)
 		goto nogood4;
 
-	/* Now the data (and relocations) */
+	/* Now the data (and relocations) - continues sequentially */
 	udata.u_base = (uint8_t *) udata.u_database;
 	udata.u_count = aout.a_data + aout.a_trsize;
 	udata.u_sysio = false;
@@ -209,10 +215,15 @@ arg_t _execve(void)
 	if (udata.u_done != aout.a_data + aout.a_trsize)
 		goto nogood4;
 
+	kprintf("exec: code=%lx data=%lx text=%lx datsz=%lx bss=%lx trsize=%lx entry=%lx\n",
+		(unsigned long)udata.u_codebase, (unsigned long)udata.u_database,
+		(unsigned long)aout.a_text, (unsigned long)aout.a_data,
+		(unsigned long)aout.a_bss, (unsigned long)aout.a_trsize,
+		(unsigned long)aout.a_entry);
 	if (plt_relocate(&aout))
 		goto nogood4;
 
-	/* This may wipe the relocations */	
+	/* This may wipe the relocations */
 	uzero((uint8_t *)udata.u_database + aout.a_data,
 		aout.a_bss);
 
@@ -252,12 +263,6 @@ arg_t _execve(void)
 	 */
 	install_vdso();
 
-#ifdef DEBUG
-	kprintf("Code at %p , Data at %p Stack Size %u)\n",
-		udata.u_codebase, udata.u_database,
-		aout.stacksize);
-	kprintf("Go = %p ISP = %p\n", go, udata.u_isp);
-#endif
 	doexec(go);
 
 nogood4:
