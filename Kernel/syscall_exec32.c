@@ -96,7 +96,6 @@ arg_t _execve(void)
 	uint32_t true_brk;
 	uint_fast8_t mflags;
 
-	kputs("_execve: entry\n");
 	if (!(ino = n_open_lock(name, NULLINOPTR)))
 		return (-1);
 
@@ -215,11 +214,6 @@ arg_t _execve(void)
 	if (udata.u_done != aout.a_data + aout.a_trsize)
 		goto nogood4;
 
-	kprintf("exec: code=%lx data=%lx text=%lx datsz=%lx bss=%lx trsize=%lx entry=%lx\n",
-		(unsigned long)udata.u_codebase, (unsigned long)udata.u_database,
-		(unsigned long)aout.a_text, (unsigned long)aout.a_data,
-		(unsigned long)aout.a_bss, (unsigned long)aout.a_trsize,
-		(unsigned long)aout.a_entry);
 	if (plt_relocate(&aout))
 		goto nogood4;
 

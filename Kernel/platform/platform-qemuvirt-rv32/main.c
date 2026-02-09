@@ -547,38 +547,6 @@ void plt_monitor(void)
  * - codebase + 0x20: b0[0x20] = actual code starts
  * - Relocation offset X means b0[X] which is at codebase + X
  */
-/* Scan for auipc instructions in text segment (for debugging) */
-static void scan_auipc(uint32_t codebase, uint32_t text_size, uint32_t database)
-{
-	uint32_t *p = (uint32_t *)(codebase + 0x20); /* Skip VDSO area */
-	uint32_t *end = (uint32_t *)(codebase + text_size);
-	int count = 0;
-
-	while (p < end && count < 5) {
-		uint32_t insn = *p;
-		if ((insn & 0x7F) == 0x17) { /* auipc opcode */
-			/* Extract rd (bits 11:7) and imm20 (bits 31:12) */
-			uint32_t rd = (insn >> 7) & 0x1F;
-			int32_t imm20 = (int32_t)(insn & 0xFFFFF000);
-			uint32_t pc = (uint32_t)p;
-			uint32_t computed = pc + imm20;
-			/* Look at the next instruction for addi lower bits */
-			uint32_t next_insn = *(p + 1);
-			int32_t imm12 = 0;
-			if ((next_insn & 0x7F) == 0x13 && /* addi opcode */
-			    ((next_insn >> 15) & 0x1F) == rd) { /* same rd */
-				imm12 = (int32_t)next_insn >> 20; /* sign-extended */
-			}
-			uint32_t final = computed + imm12;
-			kprintf("  auipc+addi at %lx: rd=x%d -> %lx (db+%lx)\n",
-				(unsigned long)pc, rd, (unsigned long)final,
-				(unsigned long)(final >= database ? final - database : 0));
-			count++;
-		}
-		p++;
-	}
-}
-
 unsigned plt_relocate(struct exec *bf)
 {
 	uint32_t n = bf->a_trsize;
@@ -591,8 +559,6 @@ unsigned plt_relocate(struct exec *bf)
 
 	if (n == 0)
 		return 0;
-
-	kputs("plt_reloc: enter\n");
 
 	/* Relocation table is appended after the data segment */
 	rp = (uint8_t *)udata.u_database + bf->a_data;
@@ -642,8 +608,6 @@ unsigned plt_relocate(struct exec *bf)
 		*target = val;
 		count++;
 	}
-
-	kputs("plt_reloc: done\n");
 
 	/* fence.i - flush instruction cache */
 	asm volatile (".word 0x0000100F" ::: "memory");

@@ -32,8 +32,6 @@
 
 #ifdef CONFIG_FLAT
 
-#define DEBUG
-
 #define MAX_BLOCKS	14	/* Packs to a power of two */
 
 #ifdef CONFIG_SPLIT_ID
